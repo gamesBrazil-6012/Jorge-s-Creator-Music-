@@ -23,7 +23,7 @@ jobs:
       - name: Instalar ImageMagick
         run: sudo apt-get update && sudo apt-get install -y imagemagick
 
-      - name: Criar projeto (nome do jogo, modo paisagem e icone)
+      - name: Criar projeto (nome do jogo, modo paisagem, tela cheia, microfone e icone)
         run: |
           HTML="$(ls *.html | head -n1)"
           NAME="$(grep -oPm1 '(?<=<title>).*?(?=</title>)' "$HTML" || true)"
@@ -33,13 +33,73 @@ jobs:
 
           mkdir www && cp "$HTML" www/index.html
           npm init -y
-          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/filesystem@6 @capacitor/share@6
           npx cap init "$NAME" com.jngames.jorgescreatormusic --web-dir www
           npx cap add android
 
           # ---- MODO PAISAGEM (se falhar, o build para) ----
           sed -i '0,/<activity/s//<activity android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
           grep -q 'sensorLandscape' android/app/src/main/AndroidManifest.xml
+
+          # ---- PERMISSAO DO MICROFONE (se falhar, o build para) ----
+          sed -i 's#</manifest>#    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
+          grep -q 'RECORD_AUDIO' android/app/src/main/AndroidManifest.xml
+
+          # ---- TELA CHEIA (esconde os botoes do celular) + PEDE MICROFONE AO ABRIR ----
+          JAVA_DIR=android/app/src/main/java/com/jngames/jorgescreatormusic
+          mkdir -p $JAVA_DIR
+          cat > $JAVA_DIR/MainActivity.java <<'JAVA'
+          package com.jngames.jorgescreatormusic;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      getWindow().getAttributes().layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  }
+                  hideSystemUi();
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 1001);
+                  }
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) hideSystemUi();
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  hideSystemUi();
+              }
+
+              private void hideSystemUi() {
+                  WindowInsetsControllerCompat c =
+                      WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                  c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  c.hide(WindowInsetsCompat.Type.systemBars());
+              }
+          }
+          JAVA
+          grep -q 'hideSystemUi' $JAVA_DIR/MainActivity.java
 
           # ---- NOME DO APP ----
           ESC="$(printf '%s' "$NAME" | sed "s/&/\&amp;/g; s/</\&lt;/g; s/'/\\\\'/g")"
@@ -89,8 +149,13 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Renomear APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist/Jorge's Creator Music.apk"
+          ls -la dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: jorges-creator-music-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-
+          path: "dist/Jorge's Creator Music.apk"
